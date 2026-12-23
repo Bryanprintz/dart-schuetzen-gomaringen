@@ -7,3 +7,8 @@ verify_jwt = false
 verify_jwt = false
 [functions.nachrichten]
 verify_jwt = false
+
+# Konten entstehen nur per Einladung
+[auth]
+enable_signup = false
+site_url = "https://bryanprintz.github.io/dart-schuetzen-gomaringen/"
