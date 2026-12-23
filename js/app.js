@@ -91,17 +91,17 @@ const needsMe = () => openDuels().filter(c => c.opponent === S.me.id && c.status
 const back = (to = 'mehr', l = 'Zurück') => `<a class="back" href="#/${to}">${icon('left')}${l}</a>`;
 const V = {
   start() {
-    const up = S.events.filter(e => !over(e) && mine(e) && !e.cancelled), game = up.find(e => e.kind === 'spiel'), open = up.filter(e => e !== game && !e.signups[S.me.id]?.s && !locked(e)).slice(0, 4);
-    const next = up.filter(e => e !== game && !open.includes(e) && (e.signups[S.me.id]?.s || locked(e))).slice(0, 4), slot = slotOf(S.me.id), d = openDuels().filter(c => [c.challenger, c.opponent].includes(S.me.id));
+    const up = S.events.filter(e => !over(e) && mine(e) && !e.cancelled), game = up.find(e => e.kind === 'spiel'), first = up.find(e => e !== game && e.signups[S.me.id]?.s !== 'nein'), rest = up.filter(e => e !== game && e !== first), open = rest.filter(e => !e.signups[S.me.id]?.s && !locked(e)).slice(0, 4);
+    const next = rest.filter(e => !open.includes(e) && (e.signups[S.me.id]?.s || locked(e))).slice(0, 4), slot = slotOf(S.me.id), d = openDuels().filter(c => [c.challenger, c.opponent].includes(S.me.id));
     const y = S.yellows.filter(y => [y.member_id, y.by_member].includes(S.me.id));
     return `<div class="head"><h1>Hallo ${name(S.me.id)}</h1>${slot ? `<a class="btn" href="#/brettle">Platz ${slot} am Brettle</a>` : ''}</div>
+      <div class="two"><section><h2>Dein nächstes Ligaspiel</h2>${game ? eventCard(game) : `<p class="empty">${myTeams().length ? 'Gerade ist kein Ligaspiel geplant.' : 'Du bist noch keiner Mannschaft zugeordnet. Das kann der Vorstand unter „Mitglieder“ eintragen.'}</p>`}</section>
+      <section><h2>Dein nächster Termin</h2>${first ? eventCard(first) : '<p class="empty">Gerade steht nichts an.</p>'}</section></div>
       ${d.map(duelCard).join('')}${y.map(yellowCard).join('')}
       ${S.me.devices || hidePush() ? '' : `<div class="card row"><span style="flex:1 1 220px"><b>Nichts verpassen</b><br><small>Nachricht bei Forderungen, Aufstellung, Absagen und vor der Anmeldefrist</small></span><a class="btn main" href="#/benachrichtigungen">Einschalten</a><button class="btn" data-do="hidePush">Nicht jetzt</button></div>`}
       ${S.registrations.length ? `<div class="card row"><span style="flex:1 1 220px"><b>${S.registrations.length === 1 ? `${esc(S.registrations[0].name)} hat sich registriert` : `${S.registrations.length} neue Registrierungen`}</b><br><small>Wartet auf Freischaltung</small></span><a class="btn main" href="#/mitglieder">Ansehen</a></div>` : ''}
-      ${myTeams().length ? '' : '<div class="note">Du bist noch keiner Mannschaft zugeordnet. Deshalb fehlen hier und in deinem Kalender die Ligaspiele. Das kann der Vorstand unter „Mitglieder“ eintragen.</div>'}
-      ${game ? `<section><h2>Dein nächstes Ligaspiel</h2>${eventCard(game)}</section>` : ''}
-      <div class="two"><section><h2>Deine Antwort fehlt</h2>${open.map(eventCard).join('') || '<p class="empty">Alles beantwortet.</p>'}</section>
-      <section><h2>Als Nächstes</h2>${next.map(eventCard).join('') || '<p class="empty">Noch nichts zugesagt.</p>'}<a class="btn" href="#/termine">Alle Termine</a></section></div>`;
+      <div class="two"><section><h2>Deine Antwort fehlt</h2>${open.map(eventCard).join('') || `<p class="empty">${first && !first.signups[S.me.id]?.s && !locked(first) ? 'Sonst ist alles beantwortet.' : 'Alles beantwortet.'}</p>`}</section>
+      <section><h2>Weitere Termine</h2>${next.map(eventCard).join('') || '<p class="empty">Noch nichts zugesagt.</p>'}<a class="btn" href="#/termine">Alle Termine</a></section></div>`;
   },
   termine() {
     const f = { alle: () => true, meine: mine, training: e => e.kind === 'training', turnier: e => e.kind === 'turnier', verein: e => ['versammlung', 'sonstiges'].includes(e.kind) };
