@@ -11,7 +11,7 @@ test('Ohne Anmeldung nur Brettle', async () => {
   await fails(rpc(db, 'svc_link', { p_member: ids.Chef, p_user: T.users.Otter, p_email: 'x@y.de' }, { user: T.users.Otter }), /permission denied/);
   await assert.rejects(db.transaction(async t => { await t.exec('set local role authenticated'); await t.query('select * from app.members'); }), /permission denied/);
   const u = (await q(`insert into auth.users(email) values ('fremd@x.de') returning id`))[0].id;
-  assert.deepEqual(await rpc(db, 'app_state', {}, { user: u }), { me: null });
+  assert.deepEqual(await rpc(db, 'app_state', {}, { user: u }), { me: null, waiting: null });
 });
 test('Dienstagstraining entfällt bei Heimspiel, kommt bei Verlegung zurück', async () => {
   const has = async () => (await as('Chef', 'app_state')).events.some(e => e.kind === 'training' && e.occurs_on === '2027-01-26');

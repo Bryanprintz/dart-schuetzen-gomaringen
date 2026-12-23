@@ -1,11 +1,13 @@
 import * as api from './api.js';
-import { esc, fTime, fDay, fLong, fMonth, fWd, fD, fMon, fStamp, KIND, icon, toast, sheet, ask, field, check, opts } from './util.js';
+import { esc, fTime, fDay, fLong, fMonth, fWd, fD, fMon, fStamp, allDay, KIND, icon, toast, sheet, ask, field, check, opts } from './util.js';
 import { boardSvg, SLOTS } from './board.js';
 import { rules } from './regeln.js';
 import * as admin from './admin.js';
 import * as push from './push.js';
 
 export let S = null;          // Vereinsdaten nach der Anmeldung
+let waiting = null;           // registriert, aber noch nicht freigeschaltet
+let regSent = '';
 let pub = null;               // öffentliches Brettle
 let pushOn = false;           // Nachrichten auf diesem Gerät
 let filter = 'alle', past = false, installEvent = null, shown = '';
@@ -26,10 +28,13 @@ const slotOf = id => S.board.find(b => b.member_id === id)?.slot;
 
 let last = '';
 export async function load(force = true) {
-  if (!api.loggedIn()) { S = null; pub ??= await api.rpc('public_board'); return render(); }
+  if (!api.loggedIn()) { S = waiting = null; pub ??= await api.rpc('public_board'); return render(); }
   let s;
   try { s = await api.rpc('app_state'); }
   catch (e) { if (api.loggedIn()) throw e; toast(e.message, true); return load(); }  // abgelaufen: zur Anmeldung
+  if (!s?.me && s?.waiting) { S = null; waiting = s.waiting; pub ??= await api.rpc('public_board'); return render(); }
+  if (waiting && s?.me) history.replaceState(null, "", "#/start");  // gerade freigeschaltet
+  waiting = null;
   if (!s?.me) { await api.logout(); S = null; toast('Für dieses Konto gibt es kein aktives Mitglied.', true); return load(); }
   const key = JSON.stringify({ ...s, now: 0 });
   push.refresh().catch(() => {});
@@ -51,7 +56,7 @@ function buttons(e) {
 }
 const eventCard = e => `<article class="card ev ${e.cancelled ? 'off' : ''}"><a class="d" href="#/termin/${e.id}" tabindex="-1" aria-hidden="true">${fWd(e.starts_at)}<b>${fD(e.starts_at)}</b>${fMon(e.starts_at)}</a><div>
   <h3><a href="#/termin/${e.id}">${esc(e.title)}</a></h3>
-  <p class="meta"><span>${icon('clock')}${fTime(e.starts_at)} Uhr</span><span>${icon('pin')}${esc(e.kind === 'spiel' ? (e.home ? 'Heimspiel' : 'Auswärts') : e.location.split(',')[0] || 'Ort offen')}</span><span>${icon('team')}${count(e)} dabei</span>${e.cancelled ? '' : deadline(e)}</p>
+  <p class="meta"><span>${icon('clock')}${allDay(e) ? 'Uhrzeit offen' : fTime(e.starts_at) + ' Uhr'}</span><span>${icon('pin')}${esc(e.kind === 'spiel' ? (e.home ? 'Heimspiel' : 'Auswärts') : e.location.split(',')[0] || 'Ort offen')}</span><span>${icon('team')}${count(e)} dabei</span>${e.cancelled ? '' : deadline(e)}</p>
   <div class="row" style="margin-top:6px">${e.cancelled ? '<span class="pill nein">Abgesagt</span>' : ''}${e.result ? `<span class="pill">${esc(e.result)}</span>` : ''}${e.lineup.includes(S.me.id) ? '<span class="pill ja">Du spielst</span>' : ''}</div>${buttons(e)}</div></article>`;
 
 // --- Forderungen ------------------------------------------------------------
@@ -92,17 +97,18 @@ const V = {
     return `<div class="head"><h1>Hallo ${name(S.me.id)}</h1>${slot ? `<a class="btn" href="#/brettle">Platz ${slot} am Brettle</a>` : ''}</div>
       ${d.map(duelCard).join('')}${y.map(yellowCard).join('')}
       ${S.me.devices || hidePush() ? '' : `<div class="card row"><span style="flex:1 1 220px"><b>Nichts verpassen</b><br><small>Nachricht bei Forderungen, Aufstellung, Absagen und vor der Anmeldefrist</small></span><a class="btn main" href="#/benachrichtigungen">Einschalten</a><button class="btn" data-do="hidePush">Nicht jetzt</button></div>`}
+      ${S.registrations.length ? `<div class="card row"><span style="flex:1 1 220px"><b>${S.registrations.length === 1 ? `${esc(S.registrations[0].name)} hat sich registriert` : `${S.registrations.length} neue Registrierungen`}</b><br><small>Wartet auf Freischaltung</small></span><a class="btn main" href="#/mitglieder">Ansehen</a></div>` : ''}
       ${myTeams().length ? '' : '<div class="note">Du bist noch keiner Mannschaft zugeordnet. Deshalb fehlen hier und in deinem Kalender die Ligaspiele. Das kann der Vorstand unter „Mitglieder“ eintragen.</div>'}
       ${game ? `<section><h2>Dein nächstes Ligaspiel</h2>${eventCard(game)}</section>` : ''}
       <div class="two"><section><h2>Deine Antwort fehlt</h2>${open.map(eventCard).join('') || '<p class="empty">Alles beantwortet.</p>'}</section>
       <section><h2>Als Nächstes</h2>${next.map(eventCard).join('') || '<p class="empty">Noch nichts zugesagt.</p>'}<a class="btn" href="#/termine">Alle Termine</a></section></div>`;
   },
   termine() {
-    const f = { alle: () => true, meine: mine, training: e => e.kind === 'training', verein: e => ['versammlung', 'sonstiges'].includes(e.kind) };
+    const f = { alle: () => true, meine: mine, training: e => e.kind === 'training', turnier: e => e.kind === 'turnier', verein: e => ['versammlung', 'sonstiges'].includes(e.kind) };
     const list = S.events.filter(e => over(e) === past).filter(f[filter] || (e => e.team_id === filter)); if (past) list.reverse();
     let m = '';
     return `<div class="head"><h1>Termine</h1>${anywhere('events.manage') ? `<button class="btn main" data-do="newEvent">${icon('plus')}Termin</button>` : ''}</div>
-      <div class="chips">${[['alle', 'Alle'], ['meine', 'Meine'], ['training', 'Training'], ...S.teams.map(t => [t.id, short(t)]), ['verein', 'Verein']].map(([k, l]) => `<button data-do="filter" data-f="${k}" aria-pressed="${filter === k}">${esc(l)}</button>`).join('')}<button data-do="past" aria-pressed="${past}">Vergangene</button></div>
+      <div class="chips">${[['alle', 'Alle'], ['meine', 'Meine'], ['training', 'Training'], ...S.teams.map(t => [t.id, short(t)]), ['turnier', 'Turniere'], ['verein', 'Verein']].map(([k, l]) => `<button data-do="filter" data-f="${k}" aria-pressed="${filter === k}">${esc(l)}</button>`).join('')}<button data-do="past" aria-pressed="${past}">Vergangene</button></div>
       ${list.map(e => { const x = fMonth(e.starts_at), h = x === m ? '' : `<h2 class="month">${x}</h2>`; m = x; return h + eventCard(e); }).join('') || '<p class="empty">Keine Termine in dieser Auswahl.</p>'}`;
   },
   termin(id) {
@@ -114,14 +120,14 @@ const V = {
     const none = active().filter(m => !e.signups[m.id]?.s && (e.team_id ? m.teams.includes(e.team_id) : true));
     return `${back('termine', 'Termine')}<div class="head"><h1>${esc(e.title)}</h1></div>
       <div class="two"><div><div class="card">${e.cancelled ? '<span class="pill nein">Abgesagt</span>' : ''}${e.result ? `<p><span class="pill">Ergebnis ${esc(e.result)}</span></p>` : ''}
-        <p><b>${fLong(e.starts_at)}</b><br>${fTime(e.starts_at)} bis ${fTime(e.ends_at)} Uhr</p>
+        <p><b>${fLong(e.starts_at)}</b><br>${allDay(e) ? 'Uhrzeit steht noch nicht fest' : `${fTime(e.starts_at)} bis ${fTime(e.ends_at)} Uhr`}</p>
         <p>${KIND[e.kind]}${e.team_id ? `, ${esc(team(e.team_id)?.name)}` : ''}</p>
         ${e.location ? `<p>${esc(e.location)}<br><a href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(e.location)}" target="_blank" rel="noopener">Route anzeigen</a></p>` : ''}
-        ${e.note ? `<p class="pre">${esc(e.note)}</p>` : ''}<p class="meta">${deadline(e)}</p>${buttons(e)}
+        ${e.note ? `<p class="pre">${esc(e.note)}</p>` : ''}${e.title.startsWith('Ranglistenturnier') && !over(e) ? '<p><a class="btn" href="https://www.dvos.de/meldung_rangliste.php" target="_blank" rel="noopener">Zur Anmeldung beim DVOS</a></p>' : ''}<p class="meta">${deadline(e)}</p>${buttons(e)}
         ${my?.s && !locked(e) && !over(e) ? `<button class="btn" style="margin-top:10px" data-do="comment" data-id="${e.id}">${my.c ? 'Kommentar ändern' : 'Kommentar dazu'}</button>` : ''}</div>
         ${e.kind === 'spiel' ? `<div class="card"><h2>Aufstellung</h2>${e.lineup.length ? `<p class="names" style="margin-top:10px">${e.lineup.map(m => `<span class="pill ja">${name(m)}</span>`).join('')}</p>` : '<p class="empty">Noch nicht festgelegt.</p>'}
           ${can('lineup.manage', e.team_id) ? `<button class="btn main" data-do="lineup" data-id="${e.id}">Aufstellung festlegen</button>` : ''}</div>` : ''}
-        ${ed ? `<div class="row"><button class="btn" data-do="editEvent" data-id="${e.id}">Bearbeiten</button>${e.cancelled ? '' : `<button class="btn red" data-do="cancelEvent" data-id="${e.id}">${e.series_id || e.kind === 'spiel' ? 'Absagen' : 'Löschen'}</button>`}</div>` : ''}</div>
+        ${ed ? `<div class="row"><button class="btn" data-do="editEvent" data-id="${e.id}">Bearbeiten</button>${e.cancelled ? '' : `<button class="btn red" data-do="cancelEvent" data-id="${e.id}">${e.series_id || ['spiel', 'turnier'].includes(e.kind) ? 'Absagen' : 'Löschen'}</button>`}</div>` : ''}</div>
       <div class="card"><h2 style="margin-bottom:12px">Rückmeldungen</h2>${group('ja', 'Dabei') + group('vielleicht', 'Vielleicht') + group('nein', 'Nicht dabei') || '<p class="empty">Noch keine.</p>'}
         ${none.length && !over(e) ? `<h3>Ohne Antwort (${none.length})</h3><p>${none.map(m => esc(m.name)).join(', ')}</p>` : ''}
         ${att ? `<div class="row end">${e.cancelled ? '' : `<button class="btn" data-do="forOther" data-id="${e.id}">Für andere eintragen</button>`}${Date.now() > new Date(e.starts_at) && !e.cancelled ? `<button class="btn ${e.attendance_closed_at ? '' : 'main'}" data-do="attendance" data-id="${e.id}">${e.attendance_closed_at ? 'Anwesenheit ändern' : 'Anwesenheit eintragen'}</button>` : ''}</div>` : ''}
@@ -167,10 +173,16 @@ const V = {
     return `${back(S ? 'mehr' : 'start')}<h1 style="margin-bottom:16px">Als App aufs Handy</h1>${done ? '<p class="note">Du nutzt die App bereits vom Startbildschirm.</p>' : ''}<div class="two">${ios ? I + A : A + I}</div>`;
   },
   benachrichtigungen() {
-    const K = { forderung: ['Brettle', 'Forderungen, Antworten, Ergebnisse bestätigen, gelbe Markierung'], aufstellung: ['Aufstellung', 'Wenn du aufgestellt oder herausgenommen wirst'], aenderung: ['Absagen und Verlegungen', 'Bei Terminen, die dich betreffen'], erinnerung: ['Anmeldung vergessen', 'Etwa 16 Stunden vor der Frist, falls du noch nicht geantwortet hast'] };
+    const K = { forderung: ['Brettle', 'Forderungen, Antworten, Ergebnisse bestätigen, gelbe Markierung'], aufstellung: ['Aufstellung', 'Wenn du aufgestellt oder herausgenommen wirst'], aenderung: ['Absagen und Verlegungen', 'Bei Terminen, die dich betreffen'], erinnerung: ['Anmeldung vergessen', 'Etwa 16 Stunden vor der Frist, falls du noch nicht geantwortet hast'], ...(can('members.manage') ? { registrierung: ['Neue Registrierung', 'Wenn jemand auf Freischaltung wartet'] } : {}) };
     const dev = !push.supported ? (push.isIos && !push.installed() ? '<p>Auf dem iPhone gehen Nachrichten nur, wenn die App auf dem Home-Bildschirm liegt.</p><a class="btn main" href="#/app">So geht das</a>' : '<p>Dieser Browser unterstützt keine Nachrichten.</p>')
       : pushOn ? '<p><span class="pill ja">Eingeschaltet</span></p><div class="row"><button class="btn" data-do="pushTest">Testnachricht schicken</button><button class="btn red" data-do="pushOff">Ausschalten</button></div>' : '<p>Auf diesem Gerät ausgeschaltet.</p><button class="btn main" data-do="pushOn">Einschalten</button>';
     return `${back()}<h1 style="margin-bottom:16px">Benachrichtigungen</h1><div class="two"><section class="card"><h2 style="margin-bottom:10px">Dieses Gerät</h2>${dev}</section><section class="card"><h2>Worüber?</h2>${Object.entries(K).map(([k, [a, b]]) => `<label class="c"><input type="checkbox" data-push="${k}" ${S.me.push_off.includes(k) ? '' : 'checked'}><span>${a}<small>${b}</small></span></label>`).join('')}<small>Gilt für alle deine Geräte.</small></section></div>`;
+  },
+  registrieren(token) {
+    if (token) return `<div class="login"><h1>Registrierung abschließen</h1><p>Lege dein Passwort fest. Danach schaltet dich der Verein frei.</p><form class="card" data-form="finish">${newPw}<p class="err" role="alert" hidden></p><button class="btn main">Konto erstellen</button></form><p><a href="#/registrieren">Neuen Link anfordern</a></p></div>`;
+    if (S) return V.start();
+    if (regSent) return `<div class="login"><h1>Schau in dein Postfach</h1><p>Wir haben dir eine E-Mail an <b>${esc(regSent)}</b> geschickt. Öffne den Link darin und lege dein Passwort fest.</p><p>Nichts angekommen? Sieh auch im Spam-Ordner nach. Nach fünf Minuten kannst du es noch einmal versuchen.</p><div class="row" style="justify-content:center"><button class="btn" data-do="regAgain">Andere Adresse</button><a class="btn main" href="#/start">Zur Anmeldung</a></div></div>`;
+    return `<div class="login"><h1>Konto registrieren</h1><p>Für Mitglieder der Dart-Schützen. Der Verein schaltet dein Konto danach frei.</p><form class="card" data-form="register">${field('Vor- und Nachname', '<input name="name" autocomplete="name" maxlength="40" required>')}${field('E-Mail', '<input name="email" type="email" autocomplete="email" required>')}<p class="err" role="alert" hidden></p><button class="btn main">Registrieren</button></form><p><a href="#/start">Ich habe schon ein Konto</a>, <a href="#/impressum">Datenschutz</a></p></div>`;
   },
   kalender() {
     const u = `${api.URL_}/functions/v1/kalender?token=${S.me.calendar_token}`, w = u.replace(/^https?/, 'webcal');
@@ -188,16 +200,18 @@ export const short = t => t.name.replace('Dart-Schützen Gomaringen', 'Mannschaf
 const table = t => `<table class="tab"><thead><tr><th>Pl.</th><th>Mannschaft</th><th>Sp.</th><th class="w">G</th><th class="w">U</th><th class="w">V</th><th>Sets</th><th>Pkt.</th></tr></thead><tbody>${t.league_table.map(r => `<tr ${r.name === t.name ? 'class="own"' : ''}><td>${+r.rank}</td><td>${esc(r.name)}</td><td>${+r.games}</td><td class="w">${+r.w}</td><td class="w">${+r.d}</td><td class="w">${+r.l}</td><td>${+r.sf}:${+r.sa}</td><td><b>${+r.points}</b></td></tr>`).join('')}</tbody></table>${t.synced_at ? `<p><small>Stand ${fStamp(t.synced_at)} Uhr, wird jede Nacht aktualisiert</small></p>` : ''}`;
 const hidePush = () => { try { return !!localStorage.getItem('dsg-push-spaeter'); } catch { return true; } };
 const publicBoard = () => pub?.board.length ? `<div class="boardwrap">${boardSvg(pub.board)}</div><p class="key"><span><i class="y"></i>Gelbe Markierung</span></p>` : '<p class="empty">Das Brettle ist gerade nur für Mitglieder sichtbar.</p>';
-const loginPage = () => `<div class="login"><img class="logo" src="icons/logo-hell.png" alt="Logo der Dart-Schützen Gomaringen, seit 2016"><h1>Anmelden</h1><p>Dein Zugang kommt per E-Mail vom Vorstand.</p><form class="card" data-form="login">${field('E-Mail', '<input name="email" type="email" autocomplete="username" required>')}${field('Passwort', '<input name="pw" type="password" autocomplete="current-password" required>')}<p class="err" role="alert" hidden></p><div class="row"><button class="btn main">Anmelden</button><button type="button" class="btn" data-do="forgot">Passwort vergessen</button></div></form></div>
+const loginPage = () => `<div class="login"><img class="logo" src="icons/logo-hell.png" alt="Logo der Dart-Schützen Gomaringen, seit 2016"><h1>Anmelden</h1><p>Noch kein Konto? <a href="#/registrieren">Jetzt registrieren</a></p><form class="card" data-form="login">${field('E-Mail', '<input name="email" type="email" autocomplete="username" required>')}${field('Passwort', '<input name="pw" type="password" autocomplete="current-password" required>')}<p class="err" role="alert" hidden></p><div class="row"><button class="btn main">Anmelden</button><button type="button" class="btn" data-do="forgot">Passwort vergessen</button></div></form></div>
   <section><h2 style="text-align:center">Das Brettle</h2>${publicBoard()}</section><p class="row" style="justify-content:center"><a href="#/app">Als App aufs Handy</a><a href="#/regeln">Brettle-Regeln</a><a href="#/impressum">Impressum und Datenschutz</a></p>`;
+
+const waitPage = () => `<div class="login"><img class="logo" src="icons/logo-hell.png" alt=""><h1>Fast geschafft, ${esc(waiting.name)}</h1><p>Dein Konto wartet auf die Freischaltung durch den Verein. Sobald es so weit ist, bekommst du eine E-Mail an ${esc(waiting.email)}.</p><div class="row" style="justify-content:center"><button class="btn main" data-do="recheck">Nochmal prüfen</button><button class="btn" data-do="logout">Abmelden</button></div></div><section><h2 style="text-align:center">Das Brettle</h2>${publicBoard()}</section>`;
 
 // --- Anzeige ---------------------------------------------------------------------
 export function render() {
   const [route, arg] = (location.hash.replace(/^#\//, '') || 'start').split('/');
   let html;
   nav.hidden = !S || S.me.must_change_password;
-  if (route === 'neues-passwort' && arg) html = V[route]();
-  else if (!S) html = ['brettle', 'regeln', 'impressum', 'app'].includes(route) ? V[route]() : loginPage();
+  if (['neues-passwort', 'registrieren'].includes(route) && arg) html = V[route](arg);
+  else if (!S) html = ['brettle', 'regeln', 'impressum', 'app', ...(waiting ? [] : ['registrieren'])].includes(route) ? V[route]() : waiting ? waitPage() : loginPage();
   else if (S.me.must_change_password) html = `<div class="login"><h1>Willkommen, ${name(S.me.id)}</h1><p>Lege jetzt dein eigenes Passwort fest. Das aus der E-Mail gilt danach nicht mehr.</p><form class="card" data-form="first">${newPw}<button class="btn main">Speichern</button></form></div>`;
   else html = (V[route] || admin.pages[route] || V.start)(arg);
   const same = shown === location.hash, y = scrollY; shown = location.hash;
@@ -237,11 +251,13 @@ const D = {
     sheet('Ergebnis eintragen', `<div class="g2">${field(name(c.challenger), `<select name="c">${opts(n)}</select>`, 'Legs')}${field(name(c.opponent), `<select name="o">${opts(n)}</select>`, 'Legs')}</div>${field('Kampflos', `<select name="w">${opts([['', 'Nein, wurde gespielt'], [c.challenger, `${member(c.challenger).name} gewinnt kampflos`], [c.opponent, `${member(c.opponent).name} gewinnt kampflos`]])}</select>`, 'Wenn jemand unentschuldigt nicht antritt')}`,
       async f => { const w = f.get('w') || null, r = await act(api.rpc('report_result', { p_id: d.id, p_c: w ? null : +f.get('c'), p_o: w ? null : +f.get('o'), p_walkover: w })); toast(r === 'gespielt' ? 'Ergebnis gewertet' : 'Eingetragen. Die andere Person muss noch bestätigen.'); }); },
   confirm: d => act(api.rpc('confirm_result', { p_id: d.id, p_ok: !!d.ok }), d.ok ? 'Ergebnis gewertet' : 'Zurückgegeben. Tragt das Ergebnis neu ein.'),
+  recheck: async () => { await load(); if (waiting) toast('Noch nicht freigeschaltet'); },
+  regAgain: () => { regSent = ''; render(); },
   hidePush: () => { localStorage.setItem('dsg-push-spaeter', '1'); render(); },
   pushOn: async () => { await push.enable(); pushOn = true; await load(); toast('Nachrichten sind eingeschaltet'); },
   pushOff: async () => { await push.disable(); pushOn = false; await load(); toast('Nachrichten sind ausgeschaltet'); },
   pushTest: () => act(api.rpc('push_test'), 'Testnachricht ist unterwegs'),
-  logout: async () => { await push.disable().catch(() => {}); pushOn = false; await api.logout(); S = null; pub = null; last = ''; location.hash = '#/start'; await load(); },
+  logout: async () => { await push.disable().catch(() => {}); pushOn = false; await api.logout(); S = waiting = null; pub = null; last = ''; location.hash = '#/start'; await load(); },
   forgot: () => sheet('Passwort vergessen', field('E-Mail', '<input name="email" type="email" required autocomplete="username">') + '<p>Wenn die Adresse bekannt ist, bekommst du einen Link per E-Mail.</p>', async f => { await api.fn('konto', { action: 'vergessen', email: f.get('email') }); toast('Schau in dein Postfach.'); }, { ok: 'Link schicken' }),
   copy: async d => { await navigator.clipboard.writeText(d.t); toast('Kopiert'); },
   ics: async () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([await api.rpc('calendar_feed', { p_token: S.me.calendar_token })], { type: 'text/calendar' })); a.download = 'dart-schuetzen.ics'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); },
@@ -252,6 +268,8 @@ const D = {
 const same2 = f => { if (f.get('pw') !== f.get('pw2')) throw new Error('Die beiden Passwörter sind verschieden.'); return f.get('pw'); };
 const F = {
   login: async f => { await api.login(f.get('email'), f.get('pw')); location.hash = '#/start'; await load(); },
+  register: async f => { const email = f.get('email').trim(); await api.fn('konto', { action: 'registrieren', email, name: f.get('name') }); regSent = email; render(); },
+  finish: async f => { const pw = same2(f), { email } = await api.fn('konto', { action: 'abschliessen', token: location.hash.split('/')[2], password: pw }); push.kick(); await api.login(email, pw); history.replaceState(null, '', '#/start'); await load(); },
   first: async f => { await api.setPassword(same2(f)); await api.rpc('password_changed'); await load(); toast('Passwort gespeichert'); },
   recover: async f => { const pw = same2(f); if (!F.ok) { await api.verifyRecovery(location.hash.split('/')[2]); F.ok = true; } await api.setPassword(pw); await api.rpc('password_changed'); F.ok = false; history.replaceState(null, '', '#/start'); await load(); toast('Passwort gespeichert'); },
   password: async f => { const pw = same2(f); await api.checkPassword(S.me.email, f.get('old')).catch(e => { throw e.status === 400 ? new Error('Das aktuelle Passwort stimmt nicht.') : e; }); await api.setPassword(pw); toast('Passwort geändert'); location.hash = '#/mehr'; },
@@ -272,13 +290,14 @@ addEventListener('submit', async e => {
 });
 addEventListener('change', async e => {
   if (!e.target.dataset?.push) return;
-  const off = [...document.querySelectorAll('[data-push]')].filter(x => !x.checked).map(x => x.dataset.push);
+  const shownKinds = [...document.querySelectorAll('[data-push]')].map(x => x.dataset.push);
+  const off = S.me.push_off.filter(x => !shownKinds.includes(x)).concat([...document.querySelectorAll('[data-push]')].filter(x => !x.checked).map(x => x.dataset.push));
   try { await api.rpc('push_prefs', { p_off: off }); S.me.push_off = off; toast('Gespeichert'); } catch (x) { toast(x.message, true); }
 });
 navigator.serviceWorker?.addEventListener('message', e => { if (typeof e.data?.open === 'string' && e.data.open.startsWith('#/')) { location.hash = e.data.open; quiet(); } });
 addEventListener('hashchange', () => { document.getElementById('sheet').close(); render(); });
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvent = e; if (location.hash === '#/app') render(); });
-const quiet = () => { if (S && !document.hidden) load(false).catch(() => {}); };
+const quiet = () => { if ((S || waiting) && !document.hidden) load(false).catch(() => {}); };
 document.addEventListener('visibilitychange', quiet); setInterval(quiet, 45_000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 

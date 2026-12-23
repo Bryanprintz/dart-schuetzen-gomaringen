@@ -12,7 +12,9 @@ export const fStamp = f({ day: '2-digit', month: '2-digit', hour: '2-digit', min
 // ISO -> Wert für <input type="datetime-local"> in deutscher Zeit
 export const toInput = d => d ? new Date(d).toLocaleString('sv-SE', { timeZone: TZ }).slice(0, 16).replace(' ', 'T') : '';
 export const WD = ['', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
-export const KIND = { training: 'Training', spiel: 'Ligaspiel', versammlung: 'Versammlung', sonstiges: 'Sonstiges' };
+// Turnier auf 0 Uhr: Uhrzeit noch nicht bekannt
+export const allDay = e => e.kind === 'turnier' && fTime(e.starts_at) === '00:00';
+export const KIND = { training: 'Training', spiel: 'Ligaspiel', turnier: 'Turnier', versammlung: 'Versammlung', sonstiges: 'Sonstiges' };
 
 const P = { home: 'M3 11 12 4l9 7v9h-6v-6H9v6H3z', cal: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4', board: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7.5v.01M9 12v.01M15 12v.01M7.5 16v.01M12 16v.01M16.5 16v.01',
   team: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c0-4 3-6 6.5-6s6.5 2 6.5 6M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14.5c2.300.8 3.5 2.700 3.5 5.5', more: 'M4 7h16M4 12h16M4 17h16',

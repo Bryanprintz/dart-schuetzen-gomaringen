@@ -36,3 +36,15 @@ export function parseTable(html) {
   }
   return out;
 }
+
+// Ranglistenturniere: je Zeile Datum, Titel, Anmeldeschluss
+export function parseRlt(html) {
+  const l = toLines(html), day = /^(\d\d)\.(\d\d)\.(\d{4})$/, iso = s => s.replace(day, '$3-$2-$1'), out = [];
+  for (let i = 0; i + 2 < l.length; i++) {
+    if (!day.test(l[i]) || day.test(l[i + 1]) || !day.test(l[i + 2])) continue;
+    const date = iso(l[i]), y = +date.slice(0, 4), s = +date.slice(5, 7) >= 8 ? y : y - 1, [name, ...rest] = l[i + 1].split(' - '), place = rest.join(' - ');
+    const no = name.match(/^(\d+)\./)?.[1] ?? l[i + 1];
+    out.push({ key: `rlt|${s}/${s + 1}|${no}`, title: 'Ranglistenturnier ' + (place ? `${name} – ${place}` : name), place, date, deadline: iso(l[i + 2]) });
+  }
+  return out;
+}

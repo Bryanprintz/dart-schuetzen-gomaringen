@@ -1,5 +1,5 @@
 // Holt Spielplan, Ergebnisse und Tabelle vom DVOS: per Knopf für eine Mannschaft oder nachts für alle.
-import { parseLeague, parseTable } from './parse.js';
+import { parseLeague, parseRlt, parseTable } from './parse.js';
 declare const Deno: any;
 const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, apikey, content-type', 'Access-Control-Allow-Methods': 'POST, OPTIONS' };
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { ...cors, 'content-type': 'application/json' } });
@@ -44,6 +44,11 @@ Deno.serve(async (req: Request) => {
         try { out[t.name] = await rpc('svc_import', { p_team: t.id, ...await load(t.name, t.url) }); }
         catch (e) { out[t.name] = (e as Error).message; console.error(t.name, (e as Error).message); }
       }
+      try {
+        const p = await fetch('https://www.dvos.de/meldung_rangliste.php', { signal: AbortSignal.timeout(20_000) });
+        if (!p.ok) throw new Error('DVOS nicht erreichbar');
+        out.Ranglistenturniere = await rpc('svc_import_rlt', { p_list: parseRlt(await p.text()) });
+      } catch (e) { out.Ranglistenturniere = (e as Error).message; console.error('Ranglistenturniere', (e as Error).message); }
       out.brevo = await checkBrevo();
       return json(out);
     }

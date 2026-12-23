@@ -96,7 +96,13 @@ create or replace function app.de(t timestamptz) returns text language sql stabl
   select (array['Mo','Di','Mi','Do','Fr','Sa','So'])[extract(isodow from t at time zone 'Europe/Berlin')::int]
     || to_char(t at time zone 'Europe/Berlin', ', DD.MM., HH24:MI') || ' Uhr' $$;
 
--- Arten: forderung, aufstellung, aenderung, erinnerung. Wer selbst handelt, bekommt keine Nachricht.
+-- Turniere ohne bekannte Uhrzeit stehen auf 0 Uhr und gelten als ganztägig
+create or replace function app.all_day(p_kind text, t timestamptz) returns boolean language sql stable as $$
+  select p_kind = 'turnier' and (t at time zone 'Europe/Berlin')::time = '00:00' $$;
+create or replace function app.at(p_kind text, t timestamptz) returns text language sql stable as $$
+  select case when app.all_day(p_kind, t) then split_part(app.de(t), ', ', 1) || ', ' || split_part(app.de(t), ', ', 2) else app.de(t) end $$;
+
+-- Arten: forderung, aufstellung, aenderung, erinnerung, registrierung. Wer selbst handelt, bekommt keine Nachricht.
 create or replace function app.notify(p_member uuid, p_kind text, p_title text, p_body text, p_url text) returns void language sql
 set search_path = app, pg_temp as $$
   insert into push_queue(member_id, title, body, url, created_at)
@@ -122,7 +128,7 @@ declare e events; m uuid; begin
   -- Captains erfahren es immer, auch wenn sie selbst nicht spielen
   for m in (select app.concerned(p_event) except select member_id from signups where event_id = p_event and status = 'nein')
       union select member_id from member_roles where team_id = e.team_id loop
-    perform app.notify(m, 'aenderung', p_what || ': ' || e.title, app.de(e.starts_at) || coalesce(', ' || nullif(e.location, ''), ''), '#/termin/' || e.id);
+    perform app.notify(m, 'aenderung', p_what || ': ' || e.title, app.at(e.kind, e.starts_at) || coalesce(', ' || nullif(e.location, ''), ''), '#/termin/' || e.id);
   end loop;
 end $$;
 
@@ -133,7 +139,7 @@ declare e record; m uuid; begin
   for e in select * from v_events where not cancelled and reminded_at is null and deadline > app.clock() and deadline <= app.clock() + interval '16 hours' loop
     update events set reminded_at = app.clock() where id = e.id;
     for m in select app.concerned(e.id) except select member_id from signups where event_id = e.id and status is not null loop
-      perform app.notify(m, 'erinnerung', 'Bist du dabei? ' || e.title, app.de(e.starts_at) || '. Bitte antworte bis ' || app.de(e.deadline) || '.', '#/termin/' || e.id);
+      perform app.notify(m, 'erinnerung', 'Bist du dabei? ' || e.title, rtrim(app.at(e.kind, e.starts_at), '.') || '.' || case when e.kind = 'turnier' and e.external_key is not null then ' Melde dich auch beim DVOS an.' else '' end || ' Bitte antworte bis ' || app.de(e.deadline) || '.', '#/termin/' || e.id);
     end loop;
   end loop;
 end $$;
@@ -316,7 +322,7 @@ $$;
 create or replace function public.app_state() returns jsonb language plpgsql security definer
 set search_path = app, pg_temp as $$
 declare m uuid := app.me(); see_mail boolean; from_d date; begin
-  if m is null then return jsonb_build_object('me', null); end if;
+  if m is null then return jsonb_build_object('me', null, 'waiting', (select jsonb_build_object('name', name, 'email', email) from registrations where user_id = auth.uid())); end if;
   perform app.tick();
   see_mail := app.has(m, 'members.manage');
   from_d := app.today() - 60;
@@ -334,6 +340,7 @@ declare m uuid := app.me(); see_mail boolean; from_d date; begin
         'teams', (select coalesce(jsonb_agg(team_id), '[]') from member_teams where member_id = x.id),
         'roles', (select coalesce(jsonb_agg(jsonb_build_object('role_id', role_id, 'team_id', team_id)), '[]') from member_roles where member_id = x.id)
         ) order by lower(x.display_name)), '[]') from members x where x.active or see_mail),
+    'registrations', case when see_mail then (select coalesce(jsonb_agg(jsonb_build_object('id', g.id, 'name', g.name, 'email', g.email) order by g.created_at), '[]') from registrations g where g.user_id is not null) else '[]' end,
     'roles', (select coalesce(jsonb_agg(to_jsonb(r) order by r.sort, r.name), '[]') from roles r),
     'roster', (select coalesce(jsonb_agg(to_jsonb(r) order by r.name), '[]') from roster r),
     'series', (select coalesce(jsonb_agg(to_jsonb(s) order by s.weekday, s.start_time), '[]') from series s where s.active),
@@ -519,6 +526,32 @@ declare x jsonb; st settings; d date; loc text; n int := 0; tn text := (select n
     n := n + 1;
   end loop;
   update teams set synced_at = app.clock(), league_table = case when jsonb_array_length(coalesce(p_table, '[]')) > 0 then p_table else league_table end where id = p_team;
+  return n;
+end $$;
+
+-- Ranglistenturniere: der DVOS nennt nur Datum, Ort und Anmeldeschluss
+create or replace function public.svc_import_rlt(p_list jsonb) returns int language plpgsql security definer
+set search_path = app, pg_temp as $$
+declare x jsonb; d date; dl date; old events; n int := 0; begin
+  perform app.board_lock();
+  for x in select * from jsonb_array_elements(p_list) loop
+    d := (x->>'date')::date; dl := (x->>'deadline')::date;
+    select * into old from events where team_id is null and external_key = x->>'key';
+    if not found then
+      insert into events(kind, title, occurs_on, starts_at, ends_at, deadline, location, note, external_key, external_date)
+      values ('turnier', x->>'title', d, app.berlin(d, '00:00'), app.berlin(d, '23:59'), app.berlin(dl, '23:59'), x->>'place',
+        'Hier siehst du nur, wer aus dem Verein mitkommt. Die eigentliche Anmeldung mit Startgeld läuft über den DVOS.', x->>'key', d);
+    else
+      if old.external_date <> d then
+        update events set occurs_on = d, starts_at = app.berlin(d, '00:00'), ends_at = app.berlin(d, '23:59'), deadline = app.berlin(dl, '23:59'),
+          external_date = d, reminded_at = null where id = old.id;
+        if not old.cancelled then perform app.notify_change(old.id, 'Verlegt'); end if;
+      end if;
+      -- von Hand bearbeitete Termine behalten Titel, Ort und Frist
+      update events set title = x->>'title', location = x->>'place', deadline = app.berlin(dl, '23:59') where id = old.id and not detached;
+    end if;
+    n := n + 1;
+  end loop;
   return n;
 end $$;
 
@@ -787,7 +820,7 @@ set search_path = app, pg_temp as $$ delete from push_subs where endpoint = p_en
 
 create or replace function public.push_prefs(p_off text[]) returns void language sql security definer
 set search_path = app, pg_temp as $$
-  update members set push_off = array(select x from unnest(p_off) x where x in ('forderung','aufstellung','aenderung','erinnerung')) where id = app.need_me() $$;
+  update members set push_off = array(select x from unnest(p_off) x where x in ('forderung','aufstellung','aenderung','erinnerung','registrierung')) where id = app.need_me() $$;
 
 create or replace function public.push_test() returns void language plpgsql security definer
 set search_path = app, pg_temp as $$
@@ -877,8 +910,8 @@ declare m uuid; o text; e record; f text := 'YYYYMMDD"T"HH24MISS"Z"'; begin
     order by v.starts_at loop
     o := o || E'BEGIN:VEVENT\r\n' || app.ics_line('UID', e.id || '@dart-schuetzen-gomaringen')
       || 'DTSTAMP:' || to_char(app.clock() at time zone 'UTC', f) || E'\r\n'
-      || 'DTSTART:' || to_char(e.starts_at at time zone 'UTC', f) || E'\r\n'
-      || 'DTEND:' || to_char(e.ends_at at time zone 'UTC', f) || E'\r\n'
+      || case when app.all_day(e.kind, e.starts_at) then 'DTSTART;VALUE=DATE:' || to_char(e.occurs_on, 'YYYYMMDD') || E'\r\nDTEND;VALUE=DATE:' || to_char((e.ends_at at time zone 'Europe/Berlin')::date + 1, 'YYYYMMDD') || E'\r\n'
+        else 'DTSTART:' || to_char(e.starts_at at time zone 'UTC', f) || E'\r\nDTEND:' || to_char(e.ends_at at time zone 'UTC', f) || E'\r\n' end
       || app.ics_line('SUMMARY', case when e.cancelled then 'ABGESAGT: ' else '' end || e.title)
       || app.ics_line('LOCATION', e.location)
       || app.ics_line('DESCRIPTION', concat_ws(E'\n', case when e.plays then 'Du bist aufgestellt.' end,
@@ -898,6 +931,8 @@ declare x members; e text := lower(trim(p_email)); begin
   if not found or not x.active then perform app.fail('Mitglied nicht gefunden oder inaktiv.'); end if;
   if e !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' then perform app.fail('Bitte gib eine gültige E-Mail-Adresse ein.'); end if;
   if exists (select 1 from members where email = e and id <> p_member) then perform app.fail('Diese E-Mail-Adresse gehört schon zu einem anderen Mitglied.'); end if;
+  if exists (select 1 from registrations where email = e and user_id is not null) then perform app.fail('Mit dieser E-Mail-Adresse hat sich schon jemand registriert. Schalte das Konto oben unter „Wartet auf Freischaltung“ frei.'); end if;
+  delete from registrations where email = e;  -- Einladung ersetzt eine unbestätigte Registrierung
   return jsonb_build_object('member_id', x.id, 'user_id', x.user_id, 'name', x.display_name, 'email', e);
 end $$;
 
@@ -921,6 +956,75 @@ set search_path = app, pg_temp as $$
   update members set recovery_at = app.clock() where email = lower(trim(p_email)) and active and user_id is not null
     and (recovery_at is null or recovery_at < app.clock() - interval '5 minutes') returning display_name $$;
 
+-- --- Registrierung ------------------------------------------------------
+-- Legt noch kein Konto an, sondern merkt sich nur den Link. Grenzen schützen das Mail-Kontingent.
+create or replace function public.svc_register(p_email text, p_name text) returns jsonb language plpgsql security definer
+set search_path = app, pg_temp as $$
+declare e text := lower(trim(p_email)); n text := trim(p_name); r registrations; begin
+  if coalesce(e, '') !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' or length(e) > 200 then perform app.fail('Bitte gib eine gültige E-Mail-Adresse ein.'); end if;
+  -- keine Links im Namen, weil er in der E-Mail steht
+  if coalesce(n, '') = '' or length(n) > 40 or n ~ '[<>/:@0-9]|\.[[:alpha:]]{2}' then perform app.fail('Bitte gib deinen Vor- und Nachnamen ein, höchstens 40 Zeichen.'); end if;
+  perform pg_advisory_xact_lock(724002);
+  delete from registrations where user_id is null and sent_at < app.clock() - interval '2 days';
+  if exists (select 1 from members where email = e and user_id is not null) then return jsonb_build_object('mail', 'vorhanden', 'email', e); end if;
+  select * into r from registrations where email = e;
+  if found then
+    if r.user_id is not null or r.sent_at > app.clock() - interval '5 minutes' or r.sends >= 5 then return jsonb_build_object('mail', null); end if;
+    update registrations set name = n, token = gen_random_uuid(), sent_at = app.clock(), sends = sends + 1 where id = r.id returning * into r;
+  else
+    if (select count(*) from registrations where created_at > app.clock() - interval '1 day') >= 40 then
+      perform app.fail('Heute haben sich schon sehr viele registriert. Bitte versuche es morgen noch einmal.'); end if;
+    insert into registrations(email, name, sent_at, created_at) values (e, n, app.clock(), app.clock()) returning * into r;
+  end if;
+  return jsonb_build_object('mail', 'neu', 'email', e, 'name', n, 'token', r.token);
+end $$;
+
+create or replace function public.svc_register_open(p_token uuid) returns text language sql stable security definer
+set search_path = app, pg_temp as $$
+  select email from registrations where token = p_token and user_id is null and sent_at > app.clock() - interval '2 days' $$;
+
+create or replace function public.svc_register_done(p_token uuid, p_user uuid) returns void language plpgsql security definer
+set search_path = app, pg_temp as $$
+declare r registrations; m uuid; begin
+  update registrations set user_id = p_user where token = p_token and user_id is null returning * into r;
+  if not found then perform app.fail('Der Link ist abgelaufen. Bitte registriere dich noch einmal.'); end if;
+  for m in select id from members where active and app.has(id, 'members.manage') loop
+    perform app.notify(m, 'registrierung', 'Neue Registrierung: ' || r.name, 'Tippe, um das Konto freizuschalten.', '#/mitglieder');
+  end loop;
+end $$;
+
+-- Mit vorhandenem Spieler verknüpfen (p_member) oder neuen anlegen
+create or replace function public.approve_registration(p_id uuid, p_member uuid, p_name text, p_teams uuid[]) returns jsonb language plpgsql security definer
+set search_path = app, pg_temp as $$
+declare r registrations; x members; v uuid := p_member; begin
+  perform app.need('members.manage');
+  select * into r from registrations where id = p_id and user_id is not null for update;
+  if not found then perform app.fail('Diese Registrierung gibt es nicht mehr.'); end if;
+  if exists (select 1 from members where email = r.email and id is distinct from p_member) then perform app.fail('Diese E-Mail-Adresse gehört schon zu einem anderen Mitglied.'); end if;
+  if v is not null then
+    perform app.need_over(v);
+    select * into x from members where id = v for update;
+    if not found or not x.active then perform app.fail('Mitglied nicht gefunden oder inaktiv.'); end if;
+    if x.user_id is not null then perform app.fail(x.display_name || ' hat schon ein Konto.'); end if;
+  else
+    if coalesce(trim(p_name), '') = '' then perform app.fail('Bitte gib einen Namen ein.'); end if;
+    insert into members(display_name, full_name) values (trim(p_name), r.name) returning id into v;
+    insert into member_teams select v, id from teams where id = any(p_teams);
+  end if;
+  update members set user_id = r.user_id, email = r.email, must_change_password = false where id = v;
+  delete from registrations where id = r.id;
+  return jsonb_build_object('email', r.email, 'name', app.nm(v));
+end $$;
+
+create or replace function public.reject_check(p_id uuid) returns uuid language plpgsql stable security definer
+set search_path = app, pg_temp as $$
+declare u uuid; begin
+  perform app.need('members.manage');
+  select user_id into u from registrations where id = p_id;
+  if u is null then perform app.fail('Diese Registrierung gibt es nicht mehr.'); end if;
+  return u;
+end $$;
+
 -- Erster Admin (einmalig im SQL-Editor aufrufen)
 create or replace function app.bootstrap_admin(p_email text, p_name text) returns uuid language plpgsql
 set search_path = app, pg_temp as $$
@@ -938,11 +1042,11 @@ end $$;
 -- Freigaben: erst alles sperren, dann gezielt erlauben
 -- ======================================================================
 do $$ declare f record; anon_ok text[] := array['public_board','calendar_feed'];
-  svc_only text[] := array['svc_link','svc_remove','svc_recovery','svc_push_claim','svc_push_gone','svc_teams','svc_import'];
+  svc_only text[] := array['svc_link','svc_remove','svc_recovery','svc_push_claim','svc_push_gone','svc_teams','svc_import','svc_import_rlt','svc_register','svc_register_open','svc_register_done'];
   user_ok text[] := array['app_state','password_changed','new_calendar_token','set_signup','set_lineup','set_attendance','save_event','delete_event',
     'save_series','end_series','import_matches','team_url','save_member','set_member_roles','save_role','delete_role','save_settings','save_team','save_roster',
     'delete_roster','challenge','answer_challenge','withdraw_challenge','start_makeup','report_result','confirm_result','board_admin','invite_check','remove_check',
-    'push_subscribe','push_unsubscribe','push_prefs','push_test','export_data'];
+    'push_subscribe','push_unsubscribe','push_prefs','push_test','export_data','approve_registration','reject_check'];
 begin
   for f in select p.oid::regprocedure sig, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'public' and p.proname = any(anon_ok || svc_only || user_ok) loop

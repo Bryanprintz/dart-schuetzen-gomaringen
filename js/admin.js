@@ -15,6 +15,7 @@ export const pages = {
   mitglieder() {
     if (!can('members.manage') && !can('roles.manage')) return back;
     return `${back}<div class="head"><h1>Mitglieder</h1>${can('members.manage') ? `<button class="btn main" data-do="editMember">${icon('plus')}Mitglied</button>` : ''}</div>
+      ${S.registrations.length ? `<section class="card"><h2>Wartet auf Freischaltung</h2><ul class="list">${S.registrations.map(r => `<li><span class="g"><b>${esc(r.name)}</b><br><small>${esc(r.email)}</small></span><span class="row"><button class="btn main" data-do="approve" data-id="${r.id}">Freischalten</button><button class="btn" data-do="reject" data-id="${r.id}">Ablehnen</button></span></li>`).join('')}</ul></section>` : ''}
       <div class="card"><ul class="list">${S.members.map(m => `<li><span class="g"><b>${esc(m.name)}</b>${m.full_name && m.full_name !== m.name ? ` (${esc(m.full_name)})` : ''}<br><small>${[...m.teams.map(t => esc(short(team(t)))), ...m.roles.map(roleText)].join(', ') || 'Keine Mannschaft'}${m.email ? '<br>' + esc(m.email) : ''}</small></span><span class="pill ${state(m)[0]}">${state(m)[1]}</span>
         <span class="row">${can('members.manage') ? `${m.active ? `<button class="btn" data-do="invite" data-id="${m.id}">${m.login ? 'Neues Passwort' : 'Einladen'}</button>` : ''}<button class="btn" data-do="editMember" data-id="${m.id}">Bearbeiten</button>` : ''}${can('roles.manage') ? `<button class="btn" data-do="memberRoles" data-id="${m.id}">Rollen</button>` : ''}</span></li>`).join('')}</ul></div>`;
   },
@@ -56,13 +57,13 @@ function eventSheet(e) {
 export const actions = {
   newEvent: () => eventSheet({ kind: 'versammlung', location: S.settings.home_location }),
   editEvent: d => eventSheet(S.events.find(e => e.id === d.id)),
-  cancelEvent: d => { const e = S.events.find(x => x.id === d.id), soft = e.series_id || e.kind === 'spiel';
+  cancelEvent: d => { const e = S.events.find(x => x.id === d.id), soft = e.series_id || ['spiel', 'turnier'].includes(e.kind);
     ask(soft ? 'Termin absagen?' : 'Termin löschen?', `${e.title}, ${fDay(e.starts_at)}`, soft ? 'Absagen' : 'Löschen', async () => {
       if (soft) await act(api.rpc('save_event', { p: { ...e, starts: toInput(e.starts_at), ends: toInput(e.ends_at), deadline: toInput(e.deadline), cancelled: true } }), 'Termin abgesagt');
       else { await act(api.rpc('delete_event', { p_event: d.id }), 'Termin gelöscht'); location.hash = '#/termine'; } }); },
   editSeries: d => {
     const s = S.series.find(x => x.id === d.id) || { kind: 'training', title: '', weekday: 1, interval_weeks: 1, start_time: '19:30', end_time: '22:00', location: S.settings.home_location, from_date: S.club_day, deadline_days: 0, deadline_time: '10:00' };
-    const x = sheet(s.id ? 'Serie bearbeiten' : 'Neuer wiederkehrender Termin', `${field('Art', `<select name="kind">${opts(Object.entries(KIND).filter(([k]) => k !== 'spiel'), s.kind)}</select>`)}${field('Titel', `<input name="title" required value="${val(s.title)}">`)}${field('Für', `<select name="team_id">${opts(teamOpts('events.manage'), s.team_id)}</select>`)}
+    const x = sheet(s.id ? 'Serie bearbeiten' : 'Neuer wiederkehrender Termin', `${field('Art', `<select name="kind">${opts(Object.entries(KIND).filter(([k]) => !['spiel', 'turnier'].includes(k)), s.kind)}</select>`)}${field('Titel', `<input name="title" required value="${val(s.title)}">`)}${field('Für', `<select name="team_id">${opts(teamOpts('events.manage'), s.team_id)}</select>`)}
       <div class="g2">${field('Wochentag', `<select name="weekday">${opts(WD.map((w, i) => [i, w]).slice(1), s.weekday)}</select>`)}${field('Rhythmus', `<select name="interval_weeks">${opts([1, 2, 3, 4].map(n => [n, n === 1 ? 'Jede Woche' : `Alle ${n} Wochen`]), s.interval_weeks)}</select>`)}
       ${field('Beginn', `<input type="time" name="start_time" required value="${s.start_time.slice(0, 5)}">`)}${field('Ende', `<input type="time" name="end_time" required value="${s.end_time.slice(0, 5)}">`)}
       ${field('Ab', `<input type="date" name="from_date" required value="${val(s.from_date)}">`)}${field('Bis', `<input type="date" name="until_date" value="${val(s.until_date)}">`, 'Leer: ohne Ende')}
@@ -75,6 +76,16 @@ export const actions = {
 
   backup: async () => { const b = await api.rpc('export_data'), a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(b)], { type: 'application/json' })); a.download = `dart-schuetzen-sicherung-${S.club_day}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); toast('Sicherung gespeichert'); },
 
+  approve: d => {
+    const r = S.registrations.find(x => x.id === d.id), low = s => (s || '').trim().toLowerCase(), free = S.members.filter(m => m.active && !m.login);
+    const hit = free.find(m => low(m.email) === r.email) || free.find(m => [low(m.name), low(m.full_name)].includes(low(r.name)));
+    sheet(`${r.name} freischalten`, `<p>${esc(r.email)}</p>${field('Zu welchem Spieler gehört das Konto?', `<select name="member">${opts([['', 'Neuen Spieler anlegen'], ...free.map(m => [m.id, m.name + (m.full_name ? ` (${m.full_name})` : '')])], hit?.id)}</select>`, 'Zur Auswahl stehen alle Mitglieder ohne Zugang')}
+      <div data-new>${field('Name in der App', `<input name="name" maxlength="40" value="${esc(r.name)}">`, 'So steht er auch auf dem Brettle')}${S.teams.map(t => check('teams', t.id, esc(t.name))).join('')}</div>
+      <p><small>Prüfe kurz, ob die E-Mail-Adresse wirklich zu der Person gehört. Mit der Freischaltung sieht sie alle Vereinsdaten.</small></p>`,
+      async f => { const x = await act(api.fn('konto', { action: 'freischalten', id: r.id, member_id: f.get('member') || null, name: f.get('name'), teams: f.getAll('teams') })); toast(x.mailed ? 'Freigeschaltet, E-Mail ist unterwegs' : 'Freigeschaltet. Die E-Mail ging nicht raus, sag bitte selbst Bescheid.'); }, { ok: 'Freischalten' });
+    const sel = document.querySelector('#sheet [name=member]'), box = document.querySelector('#sheet [data-new]'), upd = () => { box.hidden = !!sel.value; }; sel.onchange = upd; upd();
+  },
+  reject: d => { const r = S.registrations.find(x => x.id === d.id); ask('Registrierung ablehnen?', `Das Konto von ${r.name} (${r.email}) wird gelöscht.`, 'Ablehnen', () => act(api.fn('konto', { action: 'ablehnen', id: r.id }), 'Registrierung gelöscht')); },
   editMember: d => {
     const m = S.members.find(x => x.id === d.id) || { name: '', full_name: '', teams: [], active: true };
     const x = sheet(m.id ? 'Mitglied bearbeiten' : 'Neues Mitglied', `${field('Name in der App', `<input name="name" maxlength="40" required value="${val(m.name)}">`, 'Steht so auch auf dem Brettle-Schild')}${field('Vor- und Nachname', `<input name="full_name" value="${val(m.full_name)}">`)}<b>Mannschaft</b>${S.teams.map(t => check('teams', t.id, esc(t.name), m.teams.includes(t.id))).join('')}

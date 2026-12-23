@@ -1,4 +1,4 @@
-// Konten: Einladung mit generiertem Passwort, Passwort vergessen, Mitglied löschen
+// Konten: Registrierung, Einladung mit generiertem Passwort, Passwort vergessen, Mitglied löschen
 declare const Deno: any;
 const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, apikey, content-type', 'Access-Control-Allow-Methods': 'POST, OPTIONS' };
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { ...cors, 'content-type': 'application/json' } });
@@ -37,6 +37,14 @@ async function mail(to: string, name: string, subject: string, paragraphs: strin
   return r.ok;
 }
 
+async function recover(email: string, first: string) {
+  const name = await rpc('svc_recovery', { p_email: email });
+  if (!name) return;
+  const l = await call('/auth/v1/admin/generate_link', 'POST', { type: 'recovery', email });
+  await mail(email, name, 'Passwort zurücksetzen', [first + 'über den Button legst du ein neues Passwort fest. Der Link gilt eine Stunde.',
+    'Du hast das nicht angefordert? Dann ignoriere diese E-Mail einfach.'], ['Neues Passwort festlegen', `${env('APP_URL')}#/neues-passwort/${l.hashed_token || l.properties?.hashed_token}`]);
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   try {
@@ -65,13 +73,39 @@ Deno.serve(async (req: Request) => {
 
     if (b.action === 'vergessen') {
       const email = String(b.email || '').trim().toLowerCase();
-      const name = await rpc('svc_recovery', { p_email: email });
-      if (name) {
-        const l = await call('/auth/v1/admin/generate_link', 'POST', { type: 'recovery', email });
-        await mail(email, name, 'Passwort zurücksetzen', ['über den Button legst du ein neues Passwort fest. Der Link gilt eine Stunde.',
-          'Du hast das nicht angefordert? Dann ignoriere diese E-Mail einfach.'], ['Neues Passwort festlegen', `${appUrl}#/neues-passwort/${l.hashed_token || l.properties?.hashed_token}`]);
-      }
+      await recover(email, '');
       return json({ ok: true }); // verrät nicht, ob die Adresse bekannt ist
+    }
+
+    if (b.action === 'registrieren') {
+      const r = await rpc('svc_register', { p_email: String(b.email || ''), p_name: String(b.name || '') });
+      if (r.mail === 'vorhanden') await recover(r.email, 'du hast schon ein Konto. Falls du dein Passwort nicht mehr weißt: ');
+      if (r.mail === 'neu' && !await mail(r.email, r.name, 'Registrierung abschließen', ['du hast dich in der Vereins-App registriert. Über den Button bestätigst du deine E-Mail-Adresse und legst dein Passwort fest. Der Link gilt zwei Tage.',
+        'Du warst das nicht? Dann ignoriere diese E-Mail einfach.'], ['Registrierung abschließen', `${appUrl}#/registrieren/${r.token}`])) throw new Error('Die E-Mail konnte nicht verschickt werden. Bitte versuche es später noch einmal.');
+      return json({ ok: true }); // verrät nicht, ob die Adresse bekannt ist
+    }
+
+    if (b.action === 'abschliessen') {
+      const password = String(b.password || '');
+      if (password.length < 8) throw new Error('Das Passwort braucht mindestens 8 Zeichen.');
+      const email = /^[0-9a-f-]{36}$/.test(b.token) && await rpc('svc_register_open', { p_token: b.token });
+      if (!email) throw new Error('Der Link ist abgelaufen oder wurde schon benutzt.');
+      const { id } = await call('/auth/v1/admin/users', 'POST', { email, password, email_confirm: true });
+      try { await rpc('svc_register_done', { p_token: b.token, p_user: id }); }
+      catch (e) { await call(`/auth/v1/admin/users/${id}`, 'DELETE'); throw e; }
+      return json({ email });
+    }
+
+    if (b.action === 'freischalten') {
+      const m = await rpc('approve_registration', { p_id: b.id, p_member: b.member_id || null, p_name: String(b.name || ''), p_teams: b.teams || [] }, req);
+      const mailed = await mail(m.email, m.name, 'Dein Konto ist freigeschaltet', ['du kannst dich jetzt mit deiner E-Mail-Adresse und deinem Passwort anmelden.'], ['Zur App', appUrl]);
+      return json({ mailed });
+    }
+
+    if (b.action === 'ablehnen') {
+      const user = await rpc('reject_check', { p_id: b.id }, req);
+      await call(`/auth/v1/admin/users/${user}`, 'DELETE'); // die Registrierung verschwindet mit
+      return json({ ok: true });
     }
 
     if (b.action === 'loeschen') {

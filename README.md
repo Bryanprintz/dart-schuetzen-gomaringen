@@ -32,6 +32,9 @@ Mehr > Einstellungen > Mannschaften: neuen DVOS-Link eintragen. Danach unter „
 
 Der nächtliche Abgleich lädt danach auch die neue Tabelle.
 
+## Registrierung
+Mitglieder registrieren sich selbst (Name, E-Mail, Link bestätigen, Passwort). Zugriff bekommen sie erst nach der Freischaltung unter Mehr > Mitglieder. Die freie Registrierung bei Supabase bleibt ausgeschaltet, weil die Funktion `konto` die Konten anlegt.
+
 ## Datensicherung
 Mehr > Einstellungen > Datensicherung speichert alles in einer JSON-Datei. Sie enthält Namen und E-Mail-Adressen, also nie ins Repository legen.
 

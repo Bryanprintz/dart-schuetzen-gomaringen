@@ -43,6 +43,18 @@ create table app.members (
   created_at timestamptz not null default now()
 );
 
+-- Selbst registrierte Konten. Ohne user_id: E-Mail noch nicht bestätigt. Mit user_id: wartet auf Freischaltung.
+create table app.registrations (
+  id uuid primary key default gen_random_uuid(),
+  email text not null unique,
+  name text not null check (length(name) between 1 and 40),
+  token uuid not null default gen_random_uuid(),
+  sent_at timestamptz not null,
+  sends int not null default 1,
+  user_id uuid unique references auth.users(id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+
 create table app.member_teams (
   member_id uuid references app.members on delete cascade,
   team_id uuid references app.teams on delete cascade,
@@ -96,7 +108,7 @@ create table app.series (
 
 create table app.events (
   id uuid primary key default gen_random_uuid(),
-  kind text not null check (kind in ('training','spiel','versammlung','sonstiges')),
+  kind text not null check (kind in ('training','spiel','turnier','versammlung','sonstiges')),
   title text not null,
   team_id uuid references app.teams on delete cascade,
   series_id uuid references app.series on delete set null,
