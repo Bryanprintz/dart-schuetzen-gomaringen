@@ -154,7 +154,7 @@ end $$;
 
 create or replace function app.may_challenge(a int, b int) returns boolean language plpgsql immutable as $$
 declare pa record; pb record; begin
-  if a = b then return false; end if;
+  if b >= a then return false; end if;  -- nur nach vorne
   if a <= 3 and b <= 3 then return true; end if;
   select * into pa from app.slot_pos(a); select * into pb from app.slot_pos(b);
   return (pa.r = pb.r and pb.x < pa.x) or (pb.r = pa.r - 1 and pb.x > pa.x);
@@ -179,6 +179,8 @@ declare sc int; so int; last record; y record; begin
   if sc is null then reason := 'Du hängst noch nicht am Brettle.'; return; end if;
   if so is null then reason := 'Hängt nicht am Brettle.'; return; end if;
   if c = o then reason := 'Das bist du selbst.'; return; end if;
+  -- gilt auch für die Revanche; das Nachholspiel (§ 6) läuft nicht über diese Prüfung
+  if so > sc then reason := 'Hängt hinter dir. Du kannst nur nach vorne fordern (§ 1).'; return; end if;
 
   select * into last from challenges ch where ch.status = 'gespielt' and ch.finished_day = app.club_day()
     and ((ch.challenger = c and ch.opponent = o) or (ch.challenger = o and ch.opponent = c))

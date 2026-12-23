@@ -1,5 +1,5 @@
 // Immer zuerst aus dem Netz, offline aus dem Zwischenspeicher. Vereinsdaten werden nicht gespeichert.
-const CACHE = 'dsg-5';
+const CACHE = 'dsg-6';
 const FILES = ['./', 'css/app.css', 'js/app.js', 'js/admin.js', 'js/api.js', 'js/config.js', 'js/util.js', 'js/board.js', 'js/push.js', 'js/regeln.js', 'fonts/dm-sans.woff2', 'fonts/lora.woff2', 'fonts/kalam.woff2', 'icons/icon-192.png', 'icons/logo-hell.png', 'manifest.webmanifest'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(x => x.startsWith('dsg-') && x !== CACHE).map(x => caches.delete(x)))).then(() => self.clients.claim())));

@@ -23,6 +23,16 @@ async function load(name: string, url: string) {
   if (!matches.length) throw new Error(`Keine Spiele für „${name}“ gefunden. Stimmen Name und Link?`);
   return { p_matches: matches, p_table: parseTable(html) };
 }
+// Brevo-Schlüssel laufen nach 90 Tagen ohne Nutzung ab. Die Abfrage hält ihn aktiv und verschickt nichts.
+async function checkBrevo() {
+  if (!env('BREVO_API_KEY')) return 'nicht eingerichtet';
+  try {
+    const r = await fetch('https://api.brevo.com/v3/account', { headers: { 'api-key': env('BREVO_API_KEY') }, signal: AbortSignal.timeout(10_000) });
+    if (r.ok) return 'ok';
+    console.error('Brevo-Schlüssel', r.status, (await r.text()).slice(0, 200));
+    return `Fehler ${r.status}`;
+  } catch (e) { console.error('Brevo', (e as Error).message); return 'nicht erreichbar'; }
+}
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   try {
@@ -34,6 +44,7 @@ Deno.serve(async (req: Request) => {
         try { out[t.name] = await rpc('svc_import', { p_team: t.id, ...await load(t.name, t.url) }); }
         catch (e) { out[t.name] = (e as Error).message; console.error(t.name, (e as Error).message); }
       }
+      out.brevo = await checkBrevo();
       return json(out);
     }
     // Die Datenbank prüft mit dem Login der Person, ob sie das darf

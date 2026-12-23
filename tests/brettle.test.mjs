@@ -7,10 +7,11 @@ const reset = async () => { await q('delete from app.challenges'); await q('dele
 
 test('§ 1 wer darf wen fordern', async () => {
   const may = async a => (await q(`select array_agg(b order by b) r from generate_series(1,26) b where app.may_challenge($1, b)`, [a]))[0].r;
-  assert.deepEqual(await may(1), [2, 3]); assert.deepEqual(await may(2), [1, 3]); assert.deepEqual(await may(3), [1, 2]);
+  assert.equal(await may(1), null); assert.deepEqual(await may(2), [1]); assert.deepEqual(await may(3), [1, 2]);
   assert.deepEqual(await may(4), [2, 3]); assert.deepEqual(await may(5), [3, 4]); assert.deepEqual(await may(6), [4, 5]);
   assert.deepEqual(await may(7), [4, 5, 6]); assert.deepEqual(await may(15), [11, 12, 13, 14]);
   assert.deepEqual(await may(16), [11, 12, 13, 14, 15]); assert.deepEqual(await may(20), [15, 16, 17, 18, 19]);
+  for (let a = 1; a <= 40; a++) for (const b of await may(a) ?? []) assert.ok(b < a, `${a} fordert ${b}`);
   assert.deepEqual(await may(22), [17, 18, 19, 20, 21]); assert.deepEqual(await may(23), [18, 19, 20, 21, 22]);
 });
 test('Sieg des Herausforderers tauscht, Revanche am selben Tag', async () => {
@@ -71,9 +72,19 @@ test('Offene Forderung verfällt am nächsten Vereinsabend', async () => {
   await at('2027-01-12 12:00'); await as('Dachs', 'app_state');
   assert.equal((await q('select status from app.challenges where id=$1', [c]))[0].status, 'verfallen');
 });
-test('Platz 1 fordert Platz 3 und gewinnt: kein Abstieg', async () => {
-  await reset(); await at('2027-01-11 21:00'); const c = await go('Luchs', 'Kranich'); await ans('Kranich', c, 'annehmen'); await play(c, 'Luchs', 'Kranich', 3, 0);
-  assert.equal(await slot('Luchs'), 1);
+test('Niemand fordert nach hinten, auch nicht zur Revanche', async () => {
+  await reset(); await at('2027-01-11 21:00');
+  for (const [a, b] of [['Luchs', 'Biber'], ['Luchs', 'Kranich'], ['Biber', 'Kranich'], ['Igel', 'Dachs']]) await fails(go(a, b), /hinter dir/);
+  const c = await go('Kranich', 'Luchs'); await ans('Luchs', c, 'annehmen'); await play(c, 'Kranich', 'Luchs', 3, 0);
+  assert.equal(await slot('Kranich'), 1); await fails(go('Kranich', 'Luchs'), /hinter dir/);
+  const r = await go('Luchs', 'Kranich'); assert.equal((await q('select kind from app.challenges where id=$1', [r]))[0].kind, 'revanche');
+});
+test('Nachholspiel geht auch, wenn der Fordernde inzwischen vorne steht', async () => {
+  await reset(); await at('2027-01-04 20:00'); assert.equal(await ans('Igel', await go('Dachs', 'Igel'), 'ablehnen'), 'gelb');
+  await q('select app.swap($1,$2)', [ids.Dachs, ids.Igel]); await at('2027-01-11 20:00');
+  const n = await as('Dachs', 'start_makeup', { p_yellow: (await q('select id from app.yellows where resolved_at is null'))[0].id });
+  await play(n, 'Dachs', 'Igel', 3, 0); assert.equal(await slot('Dachs'), 4); assert.equal(await slot('Igel'), 5);
+  await q('delete from app.challenges');
 });
 test('Ranglistenleitung: hinzufügen, Lücken, entfernen', async () => {
   await reset(); await fails(as('Luchs', 'board_admin', { p_action: 'add', p_member: ids.Neu }), /Berechtigung/);

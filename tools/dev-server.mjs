@@ -4,12 +4,13 @@ import http from 'node:http'; import fs from 'node:fs'; import path from 'node:p
 import { createDb, rpc } from './dev-db.mjs';
 const PORT = +process.env.PORT || 8740, ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), base = `http://localhost:${PORT}`;
 const db = await createDb(), tokens = new Map(), recov = new Map(), mails = [], fns = {};
-const env = { SUPABASE_URL: base, SUPABASE_SECRET_KEYS: '{"default":"dev-secret"}', SUPABASE_PUBLISHABLE_KEYS: '{"default":"dev"}', BREVO_API_KEY: 'dev', MAIL_FROM: 'test@localhost', APP_URL: base + '/', CRON_SECRET: 'dev-cron' };
+const env = { SUPABASE_URL: base, SUPABASE_SECRET_KEYS: '{"default":"dev-secret"}', SUPABASE_PUBLISHABLE_KEYS: '{"default":"dev"}', BREVO_API_KEY: process.env.BREVO_API_KEY || 'dev', MAIL_FROM: 'test@localhost', APP_URL: base + '/', CRON_SECRET: 'dev-cron' };
 { const k = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign']), { x, y, d } = await crypto.subtle.exportKey('jwk', k.privateKey); env.VAPID_KEY = JSON.stringify({ x, y, d }); }
 const pushes = [];
 let cur; globalThis.Deno = { env: { get: k => env[k] }, serve: h => { fns[cur] = h; } };
 const realFetch = globalThis.fetch;
-globalThis.fetch = async (u, o) => { if (String(u).startsWith('https://api.brevo.com')) { mails.unshift(JSON.parse(o.body)); return new Response('{}', { status: 201 }); }
+globalThis.fetch = async (u, o) => { if (String(u) === 'https://api.brevo.com/v3/account') return new Response('{}', { status: o.headers['api-key'] === 'dev' ? 200 : 401 });
+  if (String(u).startsWith('https://api.brevo.com')) { mails.unshift(JSON.parse(o.body)); return new Response('{}', { status: 201 }); }
   if (/^https:\/\/fcm\.googleapis\.com\/test\//.test(u)) { if (String(u).endsWith('/weg')) return new Response('', { status: 410 }); pushes.push({ url: u, headers: o.headers, body: Buffer.from(o.body).toString('base64') }); return new Response('', { status: 201 }); }
  return realFetch(u, o); };
 for (cur of ['konto', 'kalender', 'spielplan', 'nachrichten']) await import(`../supabase/functions/${cur}/index.ts`);
