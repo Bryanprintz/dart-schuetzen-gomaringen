@@ -1,0 +1,9 @@
+# Die Funktionen prüfen die Berechtigung selbst (über die Datenbank)
+[functions.konto]
+verify_jwt = false
+[functions.kalender]
+verify_jwt = false
+[functions.spielplan]
+verify_jwt = false
+[functions.nachrichten]
+verify_jwt = false

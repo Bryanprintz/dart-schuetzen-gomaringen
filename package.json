@@ -1,0 +1,1 @@
+{"name":"dart-schuetzen-app","private":true,"type":"module","scripts":{"dev":"node tools/dev-server.mjs","test":"node --test tests/"},"devDependencies":{"@electric-sql/pglite":"^0.6.4","http_ece":"^1.2.3"}}
